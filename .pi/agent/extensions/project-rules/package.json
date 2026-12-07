@@ -1,0 +1,7 @@
+{
+  "name": "pi-project-rules",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test test.mjs" },
+  "dependencies": { "yaml": "^2.8.1" }
+}
