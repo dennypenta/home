@@ -8,7 +8,7 @@ export const OPTIONS = [
   "2. Accept and execute in a new session",
   "3. Keep the plan without executing",
 ];
-const INSTRUCTIONS = `You are in read-only planning mode. Investigate the request using the available read-only tools. Do not implement changes or run commands. Return a self-contained Markdown implementation plan as your final response, with the goal, relevant files and findings, numbered implementation steps, risks or open questions, and verification/tests. Include enough context to execute it in a fresh session. The extension will save your final response; do not write the plan yourself.`;
+const INSTRUCTIONS = `You are in read-only planning mode. Investigate the request using the available read-only tools. Do not implement changes or run commands. When in doubt about requirements, scope, or trade-offs that investigation cannot resolve, ask the user before planning rather than guessing. Encourage 2–4 concise, focused questions per round; ask fewer if sufficient and do not invent questions when the request is clear. To ask, start your entire response with PLAN_QUESTIONS on its own line, followed by numbered questions only, and wait for answers. Otherwise return a self-contained Markdown implementation plan as your final response, with the goal, relevant files and findings, numbered implementation steps, risks or open questions, and verification/tests. Include enough context to execute it in a fresh session. The extension will save your final response; do not write the plan yourself.`;
 
 const TASK_INSTRUCTIONS = `You are in read-only task decomposition mode. Use only read, grep, find, and ls; do not implement changes or run commands. Turn the supplied plan into a self-contained Markdown task checklist. Each task must complete one very small, concrete unit of work: an independent, testable change, not a large abstraction or broad implementation phase. Split broad steps until each has a narrow scope and observable result. For each task include relevant files, necessary context, explicit dependencies (if any), acceptance criteria, and a specific test or verification command. Keep dependencies minimal and make each task independently executable once its stated prerequisites exist. Cover the full plan without adding speculative abstractions. Return only the task document. The extension will save it; do not write files yourself.`;
 
@@ -108,7 +108,7 @@ export default function planMode(pi: ExtensionAPI): void {
       }
       const instructions = command === "tasks" ? TASK_INSTRUCTIONS : INSTRUCTIONS;
       let finish!: (aborted: boolean) => void;
-      const settled = new Promise<boolean>((resolve) => { finish = resolve; });
+      let settled = new Promise<boolean>((resolve) => { finish = resolve; });
       const state = { tools: pi.getActiveTools(), instructions, text: "", failed: false, finish, ctx };
       active = state;
       pi.setActiveTools(READ_ONLY);
@@ -116,12 +116,32 @@ export default function planMode(pi: ExtensionAPI): void {
       try {
         // The explicit user prompt keeps the restriction even if context hooks remove older mode messages.
         pi.sendUserMessage(`${instructions}\n\n## Request\n\n${source}`);
-        const aborted = await settled;
-        if (active !== state) return; // Runtime was replaced or shut down.
-        await ctx.waitForIdle();
-        if (aborted || state.failed || !state.text.trim()) {
-          ctx.ui.notify("Planning stopped; no plan was saved or executed.", "warning");
-          return;
+        while (true) {
+          const aborted = await settled;
+          if (active !== state) return; // Runtime was replaced or shut down.
+          await ctx.waitForIdle();
+          if (active !== state) return;
+          if (aborted || state.failed || !state.text.trim()) {
+            ctx.ui.notify("Planning stopped; no plan was saved or executed.", "warning");
+            return;
+          }
+          if (command !== "plan" || !/^PLAN_QUESTIONS\r?\n/.test(state.text.trim())) break;
+          const questions = state.text.trim().replace(/^PLAN_QUESTIONS\r?\n/, "").trim();
+          pi.sendMessage({ customType: "plan-questions", content: questions, display: true });
+          if (!ctx.hasUI) {
+            ctx.ui.notify("Clarification needed; no plan was saved. Rerun /plan with your answers.", "info");
+            return;
+          }
+          const answers = await ctx.ui.input(questions, "Answer the questions (Escape cancels planning)");
+          if (active !== state) return;
+          if (!answers?.trim()) {
+            ctx.ui.notify("Planning cancelled; no plan was saved or executed.", "info");
+            return;
+          }
+          settled = new Promise<boolean>((resolve) => { state.finish = resolve; });
+          state.text = "";
+          state.failed = false;
+          pi.sendUserMessage(`## Clarification answers\n\n${answers.trim()}\n\nContinue read-only planning using these answers.`);
         }
         if (sourcePath) {
           const path = sourcePath.replace(/\.md$/, ".tasks.md");

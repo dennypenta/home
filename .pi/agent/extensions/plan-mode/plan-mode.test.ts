@@ -11,6 +11,7 @@ async function harness(choice?: string) {
   const commands = new Map<string, Function>();
   let tools = ["read", "bash", "edit", "write", "custom"];
   const prompts: string[] = [];
+  const responses: string[] = [];
   const displayed: any[] = [];
   const notices: string[] = [];
   let switched = false;
@@ -26,7 +27,7 @@ async function harness(choice?: string) {
     sendUserMessage: (text: string) => {
       prompts.push(text);
       queueMicrotask(() => {
-        handlers.get("message_end")!({ message: { role: "assistant", stopReason: outcome, content: [{ type: "text", text: "# Plan\n\n1. Add a test.\n2. Implement." }] } });
+        handlers.get("message_end")!({ message: { role: "assistant", stopReason: outcome, content: [{ type: "text", text: responses.shift() ?? "# Plan\n\n1. Add a test.\n2. Implement." }] } });
         handlers.get("agent_settled")!({ aborted });
       });
     },
@@ -41,7 +42,7 @@ async function harness(choice?: string) {
         selectionCount++;
         assert.deepEqual(options, OPTIONS);
         assert.equal((await readdir(join(cwd, ".pi/plans"))).length, 1);
-        assert.equal(displayed.length, 1);
+        assert.equal(displayed.filter((message) => message.customType === "saved-plan").length, 1);
         assert.deepEqual(tools, ["read", "grep", "find", "ls"]);
         return choice;
       },
@@ -60,7 +61,7 @@ async function harness(choice?: string) {
   };
   planMode(pi as any);
   return {
-    cwd, handlers, ctx, prompts, displayed, notices,
+    cwd, handlers, ctx, prompts, displayed, notices, responses,
     run: (request = "add a feature") => commands.get("plan")!(request, ctx),
     tasks: (path = "") => commands.get("tasks")!(path, ctx),
     tools: () => tools, switched: () => switched, selections: () => selectionCount,
@@ -179,6 +180,44 @@ test("tasks without a plan do not call the model", async () => {
     assert.ok(h.notices.length);
   } finally { await h.cleanup(); }
 });
+
+test("clarification answers are collected before saving a plan", async () => {
+  const h = await harness();
+  try {
+    h.responses.push("PLAN_QUESTIONS\n1. Which API?\n2. Which cache?");
+    h.ctx.ui.input = async (questions: string) => {
+      assert.match(questions, /Which API/);
+      assert.deepEqual(h.tools(), ["read", "grep", "find", "ls"]);
+      await assert.rejects(readdir(join(h.cwd, ".pi/plans")), { code: "ENOENT" });
+      return "Lookup API; in-memory cache.";
+    };
+    await h.run();
+    assert.match(h.prompts[0], /2–4 concise, focused questions/);
+    assert.match(h.prompts[1], /Lookup API; in-memory cache/);
+    assert.equal(h.displayed[0].customType, "plan-questions");
+    assert.equal(h.displayed[1].customType, "saved-plan");
+    assert.equal(h.selections(), 1);
+  } finally { await h.cleanup(); }
+});
+
+for (const mode of ["cancel", "no-ui", "shutdown"] as const) {
+  test(`clarification ${mode} does not save or execute`, async () => {
+    const h = await harness(OPTIONS[0]);
+    try {
+      h.responses.push("PLAN_QUESTIONS\n1. Which API?");
+      h.ctx.hasUI = mode !== "no-ui";
+      h.ctx.ui.input = async () => {
+        if (mode === "shutdown") h.handlers.get("session_shutdown")!();
+        return mode === "shutdown" ? "Lookup API" : undefined;
+      };
+      await h.run();
+      assert.equal(h.selections(), 0);
+      assert.equal(h.prompts.length, 1);
+      await assert.rejects(readdir(join(h.cwd, ".pi/plans")), { code: "ENOENT" });
+      assert.ok(h.tools().includes("custom"));
+    } finally { await h.cleanup(); }
+  });
+}
 
 test("timestamped plans never overwrite a prior plan", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "pi-plan-save-"));

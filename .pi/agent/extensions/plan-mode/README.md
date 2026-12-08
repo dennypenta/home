@@ -6,7 +6,9 @@ Run `/plan <request>` to investigate a task without giving the model editing or 
 /plan add caching to the project lookup API
 ```
 
-The assistant explores with `read`, `grep`, `find`, and `ls`, then returns a self-contained Markdown implementation plan. The extension saves the final response in the current project's `.pi/plans/<UTC-timestamp>.md` and displays it before offering:
+The assistant explores with `read`, `grep`, `find`, and `ls`. When requirements or trade-offs remain unclear, it asks for clarification before drafting the plan; 2–4 focused questions per round are encouraged, without forcing unnecessary questions. Answer in the input dialog; cancelling or submitting a blank answer stops planning without saving or executing. Without a UI, questions are displayed and planning stops; rerun `/plan` with your answers.
+
+Once requirements are clear, it returns a self-contained Markdown implementation plan. The extension saves the final response in the current project's `.pi/plans/<UTC-timestamp>.md` and displays it before offering:
 
 1. **Accept and execute in this session** — restores the prior tools, enables `edit`, `write`, and `bash`, and submits the accepted plan for implementation.
 2. **Accept and execute in a new session** — creates a session linked to the current one, enables execution tools, and submits the full plan as its first user prompt. No previous conversation is copied.
